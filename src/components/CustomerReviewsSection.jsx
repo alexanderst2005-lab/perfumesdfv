@@ -124,17 +124,93 @@ const DEFAULT_DFV_REVIEWS = [
   }
 ];
 
+const CACHE_KEY = 'dfv_reviews_cache_v1';
+
+const normalizeReview = (r) => {
+  const name = r.name || 'Cliente DFV';
+  return {
+    id: r.id,
+    name,
+    initial: name.trim().charAt(0).toUpperCase() || 'D',
+    avatarBg: r.avatar_bg || r.avatarBg || '#590716',
+    city: r.city || '',
+    timeAgo: r.time_label || r.timeAgo || 'Reciente',
+    text: r.comment || r.text || '',
+    rating: Math.min(5, Math.max(1, parseInt(r.rating, 10) || 5)),
+    topReview: Boolean(r.top_review ?? r.topReview),
+    imageUrl: r.image_url || '',
+    usefulCount: Number(r.useful_count ?? r.usefulCount ?? 12),
+    loveCount: Number(r.love_count ?? r.loveCount ?? 9)
+  };
+};
+
 const CustomerReviewsSection = () => {
   const trackRef = useRef(null);
+  const [reviews, setReviews] = useState(() => {
+    try {
+      const saved = localStorage.getItem(CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && Array.isArray(parsed.reviews)) {
+          return parsed.reviews.map(normalizeReview);
+        }
+      }
+    } catch {}
+    return DEFAULT_DFV_REVIEWS;
+  });
+  const [sectionEnabled, setSectionEnabled] = useState(() => {
+    try {
+      const saved = localStorage.getItem(CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.section_enabled === 'boolean') return parsed.section_enabled;
+      }
+    } catch {}
+    return true;
+  });
   const [currentPage, setCurrentPage] = useState(0);
   const [totalPages, setTotalPages] = useState(5);
   const [reactions, setReactions] = useState({});
+
+  const fetchReviews = async () => {
+    try {
+      const res = await fetch('/api/reviews?t=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : (Array.isArray(data.reviews) ? data.reviews : []);
+      const enabled = typeof data.section_enabled === 'boolean' ? data.section_enabled : true;
+
+      setSectionEnabled(enabled);
+      setReviews(list.map(normalizeReview));
+
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ reviews: list, section_enabled: enabled }));
+      } catch {}
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchReviews();
+    const onSync = (e) => {
+      const key = e?.detail?.key;
+      if (!key || key === 'reviews' || key === 'all') fetchReviews();
+    };
+    const onStorage = (e) => {
+      if (e.key === 'dfv_sync_ping') fetchReviews();
+    };
+    window.addEventListener('dfv-sync', onSync);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('dfv-sync', onSync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const updatePagination = () => {
     const el = trackRef.current;
     if (!el) return;
     const maxScroll = Math.max(1, el.scrollWidth - el.clientWidth);
-    const pages = Math.max(2, Math.round(el.scrollWidth / el.clientWidth));
+    const pages = Math.max(1, Math.round(el.scrollWidth / Math.max(1, el.clientWidth)));
     setTotalPages(pages);
     const progress = Math.min(1, Math.max(0, el.scrollLeft / maxScroll));
     setCurrentPage(Math.min(pages - 1, Math.round(progress * (pages - 1))));
@@ -150,7 +226,7 @@ const CustomerReviewsSection = () => {
       el.removeEventListener('scroll', updatePagination);
       window.removeEventListener('resize', updatePagination);
     };
-  }, []);
+  }, [reviews.length, sectionEnabled]);
 
   const scrollPrev = () => {
     const el = trackRef.current;
@@ -185,6 +261,10 @@ const CustomerReviewsSection = () => {
     const key = `${id}_${type}`;
     setReactions(prev => ({ ...prev, [key]: !prev[key] }));
   };
+
+  if (!sectionEnabled || reviews.length === 0) {
+    return null;
+  }
 
   return (
     <section className="dfv-reviews-section" style={{ backgroundColor: '#FFFFFF', padding: '2.8rem 0 2.2rem' }}>
@@ -242,7 +322,7 @@ const CustomerReviewsSection = () => {
             scrollbarWidth: 'none'
           }}
         >
-          {DEFAULT_DFV_REVIEWS.map((r) => {
+          {reviews.map((r) => {
             const isUseful = Boolean(reactions[`${r.id}_useful`]);
             const isLove = Boolean(reactions[`${r.id}_love`]);
 
@@ -302,7 +382,7 @@ const CustomerReviewsSection = () => {
                 )}
 
                 <div>
-                  {/* 5 ESTRELLAS DORADAS */}
+                  {/* ESTRELLAS DORADAS */}
                   <div
                     style={{
                       textAlign: 'center',
@@ -313,23 +393,40 @@ const CustomerReviewsSection = () => {
                       marginTop: r.topReview ? '0.4rem' : '0'
                     }}
                   >
-                    ★★★★★
+                    {'★'.repeat(r.rating || 5)}
                   </div>
 
+                  {r.imageUrl && (
+                    <img
+                      src={r.imageUrl}
+                      alt={`Reseña de ${r.name}`}
+                      loading="lazy"
+                      style={{
+                        width: '100%',
+                        maxHeight: '150px',
+                        objectFit: 'cover',
+                        borderRadius: '10px',
+                        marginBottom: '0.85rem'
+                      }}
+                    />
+                  )}
+
                   {/* TEXTO DE LA RESEÑA */}
-                  <p
-                    style={{
-                      fontFamily: "var(--font-name, 'Archivo', 'Inter', sans-serif)",
-                      fontSize: '0.86rem',
-                      fontStyle: 'italic',
-                      color: '#333333',
-                      lineHeight: 1.62,
-                      textAlign: 'center',
-                      margin: '0 0 1.35rem 0'
-                    }}
-                  >
-                    "{r.text}"
-                  </p>
+                  {r.text && (
+                    <p
+                      style={{
+                        fontFamily: "var(--font-name, 'Archivo', 'Inter', sans-serif)",
+                        fontSize: '0.86rem',
+                        fontStyle: 'italic',
+                        color: '#333333',
+                        lineHeight: 1.62,
+                        textAlign: 'center',
+                        margin: '0 0 1.35rem 0'
+                      }}
+                    >
+                      "{r.text}"
+                    </p>
+                  )}
                 </div>
 
                 <div>

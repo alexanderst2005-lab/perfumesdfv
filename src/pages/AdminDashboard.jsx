@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useShop } from '../context/ShopContext';
 import { prefetchImg } from '../utils/img';
-import { LayoutDashboard, Package, ShoppingCart, Users, Tags, FileText, Settings, DollarSign, TrendingUp, Calendar, BarChart2, LogOut, ChevronRight, Video, Megaphone, Image as ImageIcon, Layers, Star, Gift, MapPin, Truck, MessageCircle, Eye, EyeOff, X } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, Users, Tags, FileText, Settings, DollarSign, TrendingUp, Calendar, BarChart2, LogOut, ChevronRight, Video, Megaphone, Image as ImageIcon, Layers, Star, Gift, MapPin, Truck, MessageCircle, Eye, EyeOff, X, MessageSquareQuote } from 'lucide-react';
 import InventoryModule from '../components/admin/InventoryModule';
 import OrdersModule from '../components/admin/OrdersModule';
 import CategoriesModule from '../components/admin/CategoriesModule';
@@ -17,6 +17,7 @@ import MostWantedModule from '../components/admin/MostWantedModule';
 import HeroSedesModule from '../components/admin/HeroSedesModule';
 import ShippingModule from '../components/admin/ShippingModule';
 import ChannelsModule from '../components/admin/ChannelsModule';
+import ReviewsModule from '../components/admin/ReviewsModule';
 
 const AdminDashboard = () => {
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
@@ -89,6 +90,7 @@ const AdminDashboard = () => {
     { id: 'note-collections', label: 'Colecciones por Notas', icon: Layers },
     { id: 'trending-houses', label: 'Casas en Tendencia', icon: TrendingUp },
     { id: 'fragrance-sets', label: 'Sets de Fragancias', icon: Gift },
+    { id: 'reviews', label: 'Reseñas de Clientes', icon: MessageSquareQuote },
     { id: 'counters', label: 'Cifras y Contadores', icon: BarChart2 },
   ];
 
@@ -503,6 +505,7 @@ const AdminDashboard = () => {
           {activeTab === 'note-collections' && <NoteCollectionsModule />}
           {activeTab === 'trending-houses' && <TrendingHousesModule />}
           {activeTab === 'fragrance-sets' && <FragranceSetsModule />}
+          {activeTab === 'reviews' && <ReviewsModule />}
           {activeTab === 'counters' && <CountersModule />}
           {activeTab === 'most-wanted' && <MostWantedModule />}
         </main>
