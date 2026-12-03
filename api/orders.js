@@ -2,7 +2,7 @@ import { neon } from '@neondatabase/serverless';
 import crypto from 'crypto';
 
 // Configuración Wompi Colombia (Producción)
-const WOMPI_PUBLIC_KEY = process.env.WOMPI_PUBLIC_KEY || 'pub_prod_pUwSx3HsXzBtGKr8JPl6ewZJwBrfKCTa';
+const WOMPI_PUBLIC_KEY = process.env.WOMPI_PUBLIC_KEY || 'pub_prod_pUwSx3HsXzBtGKr8JPl6ewZJwBrfKCta';
 const WOMPI_PRIVATE_KEY = process.env.WOMPI_PRIVATE_KEY || 'prv_prod_Tszas4WJbFDs1vsx1nnUHQFAkYWHGCPz';
 const WOMPI_INTEGRITY_SECRET = process.env.WOMPI_INTEGRITY_SECRET || 'prod_integrity_0csCPwLFN0FvZTG0LYMS5KK4ieLGRILv';
 const WOMPI_EVENTS_SECRET = process.env.WOMPI_EVENTS_SECRET || 'prod_events_6pZGHilIOwY5tKF4nMtKuLvwDFVhR1My';
