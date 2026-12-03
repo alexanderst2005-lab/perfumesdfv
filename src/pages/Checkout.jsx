@@ -1,7 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { useShop } from '../context/ShopContext';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { optimizeImg } from '../utils/img';
+
+function loadWompiWidgetScript() {
+  return new Promise((resolve, reject) => {
+    if (typeof window !== 'undefined' && window.WidgetCheckout) {
+      resolve(window.WidgetCheckout);
+      return;
+    }
+    const existing = document.querySelector('script[src="https://checkout.wompi.co/widget.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.WidgetCheckout));
+      existing.addEventListener('error', () => reject(new Error('No se pudo cargar Wompi')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.wompi.co/widget.js';
+    script.async = true;
+    script.onload = () => resolve(window.WidgetCheckout);
+    script.onerror = () => reject(new Error('No se pudo cargar la pasarela de pago Wompi'));
+    document.body.appendChild(script);
+  });
+}
 
 const DEFAULT_SHIPPING_ZONES = [
   {
@@ -43,6 +64,7 @@ let cachedShippingZones = null;
 const Checkout = () => {
   const { cart, cartTotal, clearCart, getRandomWhatsApp, channels } = useShop();
   const navigate = useNavigate();
+  const location = useLocation();
 
   // Zonas de cobertura y tarifas configuradas desde el panel administrativo
   const [shippingZones, setShippingZones] = useState(() => {
@@ -70,6 +92,59 @@ const Checkout = () => {
 
   const [paymentMethod, setPaymentMethod] = useState('transferencia');
   const [acceptTerms, setAcceptTerms] = useState(false);
+  const [isSubmittingWompi, setIsSubmittingWompi] = useState(false);
+  const [wompiOutcome, setWompiOutcome] = useState(null);
+  const [wompiError, setWompiError] = useState('');
+
+  const verifyWompiTransaction = async (txId, attempt = 0) => {
+    try {
+      const res = await fetch(`/api/orders?verify_wompi_tx=${encodeURIComponent(txId)}&t=${Date.now()}`);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setWompiError('No pudimos verificar tu pago automáticamente. Si ya se descontó de tu cuenta, contáctanos por WhatsApp.');
+        return;
+      }
+
+      const txStatus = String(data.status || '').toUpperCase();
+      if (txStatus === 'APPROVED') {
+        clearCart();
+        setWompiOutcome({
+          status: 'APPROVED',
+          orderId: data.order?.id,
+          total: data.order?.total || (data.transaction?.amount_in_cents ? data.transaction.amount_in_cents / 100 : 0),
+          txId: data.transaction?.id || txId,
+          reference: data.transaction?.reference || data.order?.payment_reference,
+          methodType: data.transaction?.payment_method_type || 'Wompi',
+          customerEmail: data.order?.customer_email
+        });
+      } else if (txStatus === 'PENDING') {
+        setWompiOutcome({
+          status: 'PENDING',
+          orderId: data.order?.id,
+          txId: data.transaction?.id || txId,
+          reference: data.transaction?.reference
+        });
+        if (attempt < 8) {
+          setTimeout(() => verifyWompiTransaction(txId, attempt + 1), 4000);
+        }
+      } else {
+        setWompiOutcome(null);
+        setWompiError(`El pago fue ${txStatus === 'DECLINED' ? 'rechazado' : 'cancelado o no completado'}. Puedes intentar de nuevo o usar transferencia por WhatsApp.`);
+      }
+    } catch (e) {
+      console.error('Error verifying Wompi:', e);
+      setWompiError('Error de conexión al verificar el pago.');
+    }
+  };
+
+  // Si Wompi redirige de vuelta (ej. PSE / Bancolombia / 3DS) con ?id=TX_ID
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const txId = params.get('id');
+    if (txId) {
+      verifyWompiTransaction(txId);
+    }
+  }, [location.search]);
 
   useEffect(() => {
     fetch(`/api/shipping-zones?t=${Date.now()}`)
@@ -154,7 +229,73 @@ const Checkout = () => {
       : (formData.ciudad ? `Otra ciudad / municipio (${formData.ciudad})` : 'Otra ciudad no listada');
 
     if (paymentMethod === 'wompi') {
-      alert(`Aquí se abrirá la pasarela de WOMPI por un valor total de $${finalOrderTotal.toLocaleString()}\nFalta configurar la llave pública.`);
+      setWompiError('');
+      setIsSubmittingWompi(true);
+      (async () => {
+        try {
+          const [WidgetCheckout, orderRes] = await Promise.all([
+            loadWompiWidgetScript(),
+            fetch('/api/orders', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                isWompi: true,
+                nombre: formData.nombre,
+                cedula: formData.cedula,
+                telefono: formData.telefono,
+                email: formData.email,
+                departamento: formData.departamento,
+                ciudad: formData.ciudad,
+                direccion: formData.direccion,
+                notas: formData.notas,
+                metodoPago: 'Wompi (En línea)',
+                subtotal: cartTotal,
+                costoEnvio: selectedZone ? shippingCost : 0,
+                zonaEnvio: shippingZoneName,
+                total: finalOrderTotal,
+                cart: cart
+              })
+            }).then(r => r.json())
+          ]);
+
+          if (!orderRes.success || !orderRes.wompi) {
+            throw new Error(orderRes.error || 'No se pudo iniciar el pago con Wompi.');
+          }
+
+          const { publicKey, reference, amountInCents, currency, signature, redirectUrl } = orderRes.wompi;
+          const cleanPhone = String(formData.telefono || '').replace(/[^0-9]/g, '');
+
+          const checkout = new WidgetCheckout({
+            currency,
+            amountInCents,
+            reference,
+            publicKey,
+            signature: { integrity: signature },
+            redirectUrl,
+            customerData: {
+              email: formData.email,
+              fullName: formData.nombre,
+              phoneNumber: cleanPhone,
+              phoneNumberPrefix: '+57',
+              legalId: String(formData.cedula || '').replace(/[^0-9]/g, ''),
+              legalIdType: 'CC'
+            }
+          });
+
+          setIsSubmittingWompi(false);
+
+          checkout.open((result) => {
+            const tx = result?.transaction;
+            if (tx && tx.id) {
+              verifyWompiTransaction(tx.id);
+            }
+          });
+        } catch (err) {
+          console.error('Wompi checkout error:', err);
+          setIsSubmittingWompi(false);
+          setWompiError(err.message || 'Ocurrió un error al abrir Wompi. Intenta nuevamente.');
+        }
+      })();
       return;
     }
 
@@ -227,6 +368,56 @@ const Checkout = () => {
       alert("Hubo un error guardando el pedido, por favor intenta nuevamente.");
     });
   };
+
+  if (wompiOutcome) {
+    const isApproved = wompiOutcome.status === 'APPROVED';
+    const orderCode = wompiOutcome.orderId ? `DFV-${String(wompiOutcome.orderId).padStart(4, '0')}` : '';
+    const whatsappNum = getRandomWhatsApp ? getRandomWhatsApp(channels) : '573208627036';
+    const waText = encodeURIComponent(`Hola DFV Perfumes, acabo de realizar mi pago por Wompi para el pedido ${orderCode} (Transacción: ${wompiOutcome.txId}).`);
+
+    return (
+      <div className="container section-padding" style={{ maxWidth: '620px', margin: '0 auto', paddingTop: '120px', paddingBottom: '80px', textAlign: 'center' }}>
+        <div style={{ backgroundColor: '#fff', border: '1px solid #eadcdf', borderRadius: '16px', padding: '2.5rem 2rem', boxShadow: '0 10px 30px rgba(89,7,22,0.08)' }}>
+          <div style={{
+            width: '64px', height: '64px', borderRadius: '50%', margin: '0 auto 1.25rem',
+            backgroundColor: isApproved ? '#ecfdf5' : '#fffbeb',
+            color: isApproved ? '#16a34a' : '#d97706',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.8rem', fontWeight: '700'
+          }}>
+            {isApproved ? '✓' : '⏳'}
+          </div>
+
+          <p style={{ fontSize: '0.72rem', letterSpacing: '2.5px', textTransform: 'uppercase', color: '#590716', fontWeight: '700', marginBottom: '0.5rem' }}>
+            {isApproved ? 'PAGO CONFIRMADO CON WOMPI' : 'VERIFICANDO TU PAGO'}
+          </p>
+          <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.8rem', color: '#111', marginBottom: '0.75rem' }}>
+            {isApproved ? `¡Gracias por tu compra! ${orderCode}` : 'Estamos confirmando tu transacción'}
+          </h1>
+          <p style={{ fontSize: '0.92rem', color: '#555', lineHeight: 1.6, marginBottom: '1.5rem' }}>
+            {isApproved
+              ? `Tu pago fue aprobado exitosamente y tu pedido ya quedó confirmado en nuestro sistema. Te enviamos los detalles al correo ${wompiOutcome.customerEmail || ''}.`
+              : 'Tu entidad bancaria está procesando el pago. Esta pantalla se actualizará automáticamente en unos segundos.'}
+          </p>
+
+          <div style={{ backgroundColor: '#fdf6f7', border: '1px solid #eadcdf', borderRadius: '10px', padding: '1.1rem', textAlign: 'left', marginBottom: '1.75rem', fontSize: '0.85rem', color: '#333' }}>
+            {orderCode && <p style={{ margin: '0 0 0.4rem 0' }}><strong>Pedido:</strong> {orderCode}</p>}
+            <p style={{ margin: '0 0 0.4rem 0' }}><strong>ID Transacción Wompi:</strong> {wompiOutcome.txId}</p>
+            {wompiOutcome.total > 0 && <p style={{ margin: '0 0 0.4rem 0' }}><strong>Total Pagado:</strong> ${Number(wompiOutcome.total).toLocaleString()} COP</p>}
+            {wompiOutcome.methodType && <p style={{ margin: 0 }}><strong>Medio de pago:</strong> {wompiOutcome.methodType}</p>}
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <Link to="/tienda" className="btn-primary" style={{ textDecoration: 'none', padding: '0.85rem 1.5rem', backgroundColor: '#590716', color: '#fff', borderRadius: '6px', fontSize: '0.8rem', letterSpacing: '1.2px' }}>
+              SEGUIR EXPLORANDO
+            </Link>
+            <a href={`https://wa.me/${whatsappNum}?text=${waText}`} target="_blank" rel="noreferrer" style={{ textDecoration: 'none', padding: '0.85rem 1.5rem', backgroundColor: '#25D366', color: '#fff', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '600', letterSpacing: '1px' }}>
+              HABLAR POR WHATSAPP
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (cart.length === 0) {
     return (
@@ -495,9 +686,15 @@ const Checkout = () => {
                 </div>
               </div>
               
-              <button className="btn-primary" onClick={handleCheckout} style={{ 
+              {wompiError && (
+                <div style={{ marginTop: '1rem', padding: '0.9rem 1rem', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', color: '#991b1b', fontSize: '0.82rem', lineHeight: 1.45 }}>
+                  {wompiError}
+                </div>
+              )}
+
+              <button className="btn-primary" disabled={isSubmittingWompi} onClick={handleCheckout} style={{ 
                 width: '100%', 
-                marginTop: '2rem', 
+                marginTop: '1.5rem', 
                 padding: '1rem', 
                 fontSize: '0.75rem', 
                 letterSpacing: '2px',
@@ -508,9 +705,11 @@ const Checkout = () => {
                 backgroundColor: paymentMethod === 'wompi' ? '#111' : '#25D366',
                 color: '#fff',
                 border: 'none',
+                opacity: isSubmittingWompi ? 0.7 : 1,
+                cursor: isSubmittingWompi ? 'wait' : 'pointer'
               }}>
                 {paymentMethod === 'wompi' ? (
-                  'PAGAR SEGURO CON WOMPI'
+                  isSubmittingWompi ? 'ABRIENDO PASARELA WOMPI...' : 'PAGAR SEGURO CON WOMPI'
                 ) : (
                   <>
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>

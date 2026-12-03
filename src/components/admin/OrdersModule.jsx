@@ -45,9 +45,11 @@ const OrdersModule = () => {
   const getStatusColor = (status) => {
     switch(status) {
       case 'NUEVO': return { bg: '#dbeafe', color: '#1e40af', icon: <Clock size={14} /> };
+      case 'PENDIENTE DE PAGO': return { bg: '#f3f4f6', color: '#4b5563', icon: <Clock size={14} /> };
       case 'CONFIRMADO': return { bg: '#d1fae5', color: '#065f46', icon: <CheckCircle size={14} /> };
       case 'EN PREPARACIÓN': return { bg: '#fef3c7', color: '#92400e', icon: <Package size={14} /> };
       case 'ENVIADO': return { bg: '#e0e7ff', color: '#3730a3', icon: <Truck size={14} /> };
+      case 'PAGO RECHAZADO':
       case 'CANCELADO': return { bg: '#fee2e2', color: '#991b1b', icon: <XCircle size={14} /> };
       default: return { bg: '#f3f4f6', color: '#374151', icon: <Clock size={14} /> };
     }
@@ -122,8 +124,11 @@ const OrdersModule = () => {
                       }}
                     >
                       <option value="NUEVO">NUEVO</option>
+                      <option value="PENDIENTE DE PAGO">PENDIENTE DE PAGO</option>
+                      <option value="CONFIRMADO">CONFIRMADO</option>
                       <option value="EN PREPARACIÓN">EN PREPARACIÓN</option>
                       <option value="ENVIADO">ENVIADO</option>
+                      <option value="PAGO RECHAZADO">PAGO RECHAZADO</option>
                       <option value="CANCELADO">CANCELADO</option>
                     </select>
                   </td>

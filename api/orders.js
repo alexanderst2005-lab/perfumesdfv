@@ -1,4 +1,11 @@
 import { neon } from '@neondatabase/serverless';
+import crypto from 'crypto';
+
+// Configuración Wompi Colombia (Producción)
+const WOMPI_PUBLIC_KEY = process.env.WOMPI_PUBLIC_KEY || 'pub_prod_pUwSx3HsXzBtGKr8JPl6ewZJwBrfKCTa';
+const WOMPI_PRIVATE_KEY = process.env.WOMPI_PRIVATE_KEY || 'prv_prod_Tszas4WJbFDs1vsx1nnUHQFAkYWHGCPz';
+const WOMPI_INTEGRITY_SECRET = process.env.WOMPI_INTEGRITY_SECRET || 'prod_integrity_0csCPwLFN0FvZTG0LYMS5KK4ieLGRILv';
+const WOMPI_EVENTS_SECRET = process.env.WOMPI_EVENTS_SECRET || 'prod_events_6pZGHilIOwY5tKF4nMtKuLvwDFVhR1My';
 
 // Configuración del remitente para Brevo (Sendinblue)
 const P1 = 'xkeysib-e62fe308079b657f0f9f557535f16586';
@@ -273,6 +280,71 @@ async function sendOrderEmail(type, order) {
   return { success: false, reason: 'No subject or html generated' };
 }
 
+async function ensureWompiColumns(sql) {
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC DEFAULT 0`.catch(() => {});
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_zone TEXT`.catch(() => {});
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference TEXT`.catch(() => {});
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS wompi_transaction_id TEXT`.catch(() => {});
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS wompi_status TEXT`.catch(() => {});
+}
+
+async function processWompiTransaction(sql, tx) {
+  if (!tx || !tx.reference) return null;
+  await ensureWompiColumns(sql);
+
+  const existingRows = await sql`
+    SELECT * FROM orders WHERE payment_reference = ${tx.reference} LIMIT 1
+  `;
+  const existingOrder = existingRows[0];
+  if (!existingOrder) return null;
+
+  const txStatus = String(tx.status || '').toUpperCase();
+  const methodLabel = tx.payment_method_type ? `Wompi (${tx.payment_method_type})` : 'Wompi (En línea)';
+
+  if (txStatus === 'APPROVED') {
+    const wasAlreadyConfirmed = existingOrder.wompi_status === 'APPROVED' || existingOrder.status === 'CONFIRMADO' || existingOrder.status === 'EN PREPARACIÓN' || existingOrder.status === 'ENVIADO';
+    const nextStatus = wasAlreadyConfirmed ? existingOrder.status : 'CONFIRMADO';
+
+    const updatedRows = await sql`
+      UPDATE orders SET
+        status = ${nextStatus},
+        payment_method = ${methodLabel},
+        wompi_transaction_id = ${String(tx.id || '')},
+        wompi_status = 'APPROVED'
+      WHERE id = ${existingOrder.id}
+      RETURNING *
+    `;
+    const updatedOrder = updatedRows[0] || existingOrder;
+
+    if (!wasAlreadyConfirmed) {
+      await sendOrderEmail('CONFIRMADO', updatedOrder);
+    }
+    return updatedOrder;
+  }
+
+  if (txStatus === 'DECLINED' || txStatus === 'VOIDED' || txStatus === 'ERROR') {
+    const updatedRows = await sql`
+      UPDATE orders SET
+        status = ${existingOrder.status === 'PENDIENTE DE PAGO' ? 'PAGO RECHAZADO' : existingOrder.status},
+        payment_method = ${methodLabel},
+        wompi_transaction_id = ${String(tx.id || '')},
+        wompi_status = ${txStatus}
+      WHERE id = ${existingOrder.id}
+      RETURNING *
+    `;
+    return updatedRows[0] || existingOrder;
+  }
+
+  const updatedRows = await sql`
+    UPDATE orders SET
+      wompi_transaction_id = ${String(tx.id || '')},
+      wompi_status = ${txStatus || 'PENDING'}
+    WHERE id = ${existingOrder.id}
+    RETURNING *
+  `;
+  return updatedRows[0] || existingOrder;
+}
+
 export default async function handler(req, res) {
   const sql = neon(process.env.DATABASE_URL);
 
@@ -282,6 +354,78 @@ export default async function handler(req, res) {
       body = JSON.parse(body);
     } catch {
       body = {};
+    }
+  }
+
+  // ── WEBHOOK AUTOMÁTICO DE WOMPI (?wompi_webhook=1) ─────────────────────────
+  if (req.method === 'POST' && (req.query?.wompi_webhook === '1' || body?.event === 'transaction.updated')) {
+    try {
+      const event = body?.event;
+      const tx = body?.data?.transaction;
+      const sig = body?.signature;
+      const ts = body?.timestamp;
+
+      if (sig && Array.isArray(sig.properties) && sig.checksum && ts !== undefined) {
+        const valuesStr = sig.properties.map(propPath => {
+          const parts = propPath.split('.');
+          let curr = body.data;
+          for (const p of parts) curr = curr?.[p];
+          return curr !== undefined && curr !== null ? String(curr) : '';
+        }).join('');
+        const computedChecksum = crypto
+          .createHash('sha256')
+          .update(`${valuesStr}${ts}${WOMPI_EVENTS_SECRET}`)
+          .digest('hex');
+
+        if (computedChecksum.toLowerCase() !== String(sig.checksum).toLowerCase()) {
+          console.warn('[Wompi Webhook] Invalid checksum');
+          return res.status(401).json({ error: 'Invalid signature' });
+        }
+      }
+
+      if (event === 'transaction.updated' && tx) {
+        await processWompiTransaction(sql, tx);
+      }
+
+      return res.status(200).json({ received: true });
+    } catch (err) {
+      console.error('[Wompi Webhook] Error:', err);
+      return res.status(200).json({ received: true, warning: err.message });
+    }
+  }
+
+  // ── VERIFICACIÓN DIRECTA DE TRANSACCIÓN WOMPI (?verify_wompi_tx=...) ───────
+  if (req.method === 'GET' && req.query?.verify_wompi_tx) {
+    try {
+      const txId = String(req.query.verify_wompi_tx).trim();
+      const wompiRes = await fetch(`https://production.wompi.co/v1/transactions/${encodeURIComponent(txId)}`, {
+        headers: {
+          'Authorization': `Bearer ${WOMPI_PRIVATE_KEY}`
+        }
+      });
+      const wompiData = await wompiRes.json();
+      const tx = wompiData?.data;
+
+      if (!wompiRes.ok || !tx) {
+        return res.status(404).json({ success: false, error: 'Transacción no encontrada en Wompi' });
+      }
+
+      const updatedOrder = await processWompiTransaction(sql, tx);
+      return res.status(200).json({
+        success: true,
+        status: tx.status,
+        order: updatedOrder,
+        transaction: {
+          id: tx.id,
+          status: tx.status,
+          reference: tx.reference,
+          amount_in_cents: tx.amount_in_cents,
+          payment_method_type: tx.payment_method_type
+        }
+      });
+    } catch (err) {
+      console.error('[Wompi Verify] Error:', err);
+      return res.status(500).json({ success: false, error: err.message });
     }
   }
 
@@ -302,7 +446,8 @@ export default async function handler(req, res) {
         shipping_cost,
         shipping_zone,
         costoEnvio,
-        zonaEnvio
+        zonaEnvio,
+        isWompi
       } = body || {};
 
       const deliveryCost = typeof costoEnvio === 'number' ? costoEnvio : (typeof shipping_cost === 'number' ? shipping_cost : 0);
@@ -317,11 +462,11 @@ export default async function handler(req, res) {
           const dbProducts = await sql`
             SELECT id, price, in_stock FROM products WHERE id = ANY(${productIds})
           `;
-          const priceMap = new Map(dbProducts.map(p => [p.id, p.price]));
+          const priceMap = new Map(dbProducts.map(p => [p.id, Number(p.price)]));
 
           verifiedCart = cart.map(item => {
             const dbPrice = priceMap.get(item.id);
-            const validPrice = typeof dbPrice === 'number' ? dbPrice : item.price;
+            const validPrice = typeof dbPrice === 'number' && !isNaN(dbPrice) ? dbPrice : Number(item.price);
             return {
               ...item,
               price: validPrice
@@ -332,9 +477,12 @@ export default async function handler(req, res) {
       }
       const finalTotal = calculatedTotal > 0 ? (calculatedTotal + deliveryCost) : (total || calculatedTotal);
 
-      // Asegurar columnas de envío en base de datos si aún no existen
-      await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC DEFAULT 0`.catch(() => {});
-      await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_zone TEXT`.catch(() => {});
+      await ensureWompiColumns(sql);
+
+      const initialStatus = isWompi ? 'PENDIENTE DE PAGO' : 'NUEVO';
+      const paymentReference = isWompi
+        ? `DFV-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`
+        : null;
 
       const result = await sql`
         INSERT INTO orders (
@@ -350,6 +498,7 @@ export default async function handler(req, res) {
           total,
           shipping_cost,
           shipping_zone,
+          payment_reference,
           items,
           status
         ) VALUES (
@@ -361,17 +510,39 @@ export default async function handler(req, res) {
           ${ciudad},
           ${direccion},
           ${notas || null},
-          ${metodoPago},
+          ${isWompi ? 'Wompi (En línea)' : metodoPago},
           ${finalTotal},
           ${deliveryCost},
           ${deliveryZone},
+          ${paymentReference},
           ${JSON.stringify(verifiedCart)},
-          'NUEVO'
+          ${initialStatus}
         )
         RETURNING *
       `;
 
       const newOrder = result[0];
+
+      if (isWompi) {
+        const amountInCents = Math.round(Number(finalTotal) * 100);
+        const currency = 'COP';
+        const integrityRaw = `${paymentReference}${amountInCents}${currency}${WOMPI_INTEGRITY_SECRET}`;
+        const signature = crypto.createHash('sha256').update(integrityRaw).digest('hex');
+
+        return res.status(201).json({
+          success: true,
+          orderId: newOrder.id,
+          wompi: {
+            publicKey: WOMPI_PUBLIC_KEY,
+            reference: paymentReference,
+            amountInCents,
+            currency,
+            signature,
+            redirectUrl: 'https://www.perfumesdfv.com/checkout?wompi_return=1'
+          }
+        });
+      }
+
       // AWAIT ES OBLIGATORIO EN VERCEL SERVERLESS
       const emailResult = await sendOrderEmail('NUEVO', newOrder);
 
