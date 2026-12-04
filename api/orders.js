@@ -555,6 +555,13 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     try {
+      // Limpiar automáticamente intentos de pago abandonados con más de 24 horas
+      await sql`
+        DELETE FROM orders
+        WHERE status IN ('PENDIENTE DE PAGO', 'PAGO RECHAZADO')
+          AND created_at < NOW() - INTERVAL '24 hours'
+      `.catch(() => {});
+
       const orders = await sql`SELECT * FROM orders ORDER BY created_at DESC`;
       return res.status(200).json({ success: true, data: orders });
     } catch (error) {
@@ -606,7 +613,11 @@ export default async function handler(req, res) {
 
   if (req.method === 'DELETE') {
     try {
-      const { id } = body || {};
+      const { id, action } = body || {};
+      if (action === 'clear_unpaid') {
+        await sql`DELETE FROM orders WHERE status IN ('PENDIENTE DE PAGO', 'PAGO RECHAZADO')`;
+        return res.status(200).json({ success: true });
+      }
       await sql`DELETE FROM orders WHERE id = ${id}`;
       return res.status(200).json({ success: true });
     } catch (error) {

@@ -94,21 +94,22 @@ const AdminDashboard = () => {
     { id: 'counters', label: 'Cifras y Contadores', icon: BarChart2 },
   ];
 
-  // Calculate stats
-  const totalRevenue = orders.filter(o => o.status !== 'CANCELADO').reduce((acc, o) => acc + o.total, 0);
-  const totalOrders = orders.filter(o => o.status !== 'CANCELADO').length;
+  // Calculate stats (excluir CANCELADO y los intentos sin pagar de Wompi)
+  const isRealOrder = (o) => o.status !== 'CANCELADO' && o.status !== 'PENDIENTE DE PAGO' && o.status !== 'PAGO RECHAZADO';
+  const totalRevenue = orders.filter(isRealOrder).reduce((acc, o) => acc + Number(o.total || 0), 0);
+  const totalOrders = orders.filter(isRealOrder).length;
   
   const statusEnCamino = orders.filter(o => o.status === 'ENVIADO').length;
-  const statusPendiente = orders.filter(o => o.status === 'NUEVO' || o.status === 'EN PREPARACIÓN').length;
+  const statusPendiente = orders.filter(o => o.status === 'NUEVO' || o.status === 'EN PREPARACIÓN' || o.status === 'CONFIRMADO').length;
   const statusCancelado = orders.filter(o => o.status === 'CANCELADO').length;
 
   const currentMonth = new Date().getMonth();
   const currentYear = new Date().getFullYear();
   const thisMonthOrders = orders.filter(o => {
     const d = new Date(o.created_at);
-    return d.getMonth() === currentMonth && d.getFullYear() === currentYear && o.status !== 'CANCELADO';
+    return d.getMonth() === currentMonth && d.getFullYear() === currentYear && isRealOrder(o);
   });
-  const thisMonthRevenue = thisMonthOrders.reduce((acc, o) => acc + o.total, 0);
+  const thisMonthRevenue = thisMonthOrders.reduce((acc, o) => acc + Number(o.total || 0), 0);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 

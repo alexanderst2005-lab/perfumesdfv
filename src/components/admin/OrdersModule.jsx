@@ -63,6 +63,28 @@ const OrdersModule = () => {
   };
 
   const [shippingPrompt, setShippingPrompt] = useState(null);
+  const [orderTab, setOrderTab] = useState('real'); // 'real' | 'unpaid'
+
+  const isUnpaidOrder = (o) => o.status === 'PENDIENTE DE PAGO' || o.status === 'PAGO RECHAZADO';
+  const realOrders = orders.filter(o => !isUnpaidOrder(o));
+  const unpaidOrders = orders.filter(isUnpaidOrder);
+  const visibleOrders = orderTab === 'unpaid' ? unpaidOrders : realOrders;
+
+  const clearUnpaidOrders = async () => {
+    if (!window.confirm('¿Eliminar todos los intentos pendientes/rechazados sin pagar?')) return;
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear_unpaid' })
+      });
+      if (res.ok) {
+        setOrders(prev => prev.filter(o => !isUnpaidOrder(o)));
+      }
+    } catch (e) {
+      alert('Error al limpiar intentos');
+    }
+  };
 
   const handleStatusSelect = (id, newStatus) => {
     if (newStatus === 'ENVIADO') {
@@ -76,9 +98,67 @@ const OrdersModule = () => {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
-        <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '2rem', color: '#111827' }}>Pedidos</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
+        <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '2rem', color: '#111827', margin: 0 }}>Pedidos</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setOrderTab('real')}
+            style={{
+              padding: '0.5rem 1rem',
+              borderRadius: '8px',
+              border: orderTab === 'real' ? '1px solid #111827' : '1px solid #d1d5db',
+              backgroundColor: orderTab === 'real' ? '#111827' : '#ffffff',
+              color: orderTab === 'real' ? '#ffffff' : '#374151',
+              fontSize: '0.82rem',
+              fontWeight: '600',
+              cursor: 'pointer'
+            }}
+          >
+            Pedidos Reales ({realOrders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setOrderTab('unpaid')}
+            style={{
+              padding: '0.5rem 1rem',
+              borderRadius: '8px',
+              border: orderTab === 'unpaid' ? '1px solid #991b1b' : '1px solid #d1d5db',
+              backgroundColor: orderTab === 'unpaid' ? '#fef2f2' : '#ffffff',
+              color: orderTab === 'unpaid' ? '#991b1b' : '#6b7280',
+              fontSize: '0.82rem',
+              fontWeight: '600',
+              cursor: 'pointer'
+            }}
+          >
+            Intentos sin pagar ({unpaidOrders.length})
+          </button>
+          {orderTab === 'unpaid' && unpaidOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={clearUnpaidOrders}
+              style={{
+                padding: '0.5rem 0.9rem',
+                borderRadius: '8px',
+                border: '1px solid #fecaca',
+                backgroundColor: '#fee2e2',
+                color: '#991b1b',
+                fontSize: '0.8rem',
+                fontWeight: '600',
+                cursor: 'pointer'
+              }}
+            >
+              Limpiar intentos
+            </button>
+          )}
+        </div>
       </div>
+
+      {orderTab === 'unpaid' && (
+        <p style={{ fontSize: '0.82rem', color: '#6b7280', marginBottom: '1rem' }}>
+          Estos son intentos de pago con Wompi que aún no se han completado. No suman a tus ventas y se eliminan automáticamente después de 24 horas si no se pagan.
+        </p>
+      )}
 
       <div style={{ backgroundColor: 'white', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
@@ -95,9 +175,11 @@ const OrdersModule = () => {
           <tbody>
             {isLoading ? (
               <tr><td colSpan="6" style={{ padding: '2rem', textAlign: 'center' }}>Cargando pedidos...</td></tr>
-            ) : orders.length === 0 ? (
-              <tr><td colSpan="6" style={{ padding: '2rem', textAlign: 'center', color: '#6b7280' }}>No hay pedidos registrados todavía.</td></tr>
-            ) : orders.map(o => {
+            ) : visibleOrders.length === 0 ? (
+              <tr><td colSpan="6" style={{ padding: '2rem', textAlign: 'center', color: '#6b7280' }}>
+                {orderTab === 'unpaid' ? 'No hay intentos sin pagar.' : 'No hay pedidos registrados todavía.'}
+              </td></tr>
+            ) : visibleOrders.map(o => {
               const statusStyle = getStatusColor(o.status);
               return (
                 <tr key={o.id} style={{ borderBottom: '1px solid #e5e7eb' }}>
